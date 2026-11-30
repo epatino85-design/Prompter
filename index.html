@@ -147,6 +147,10 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; letter-spacing: 0.01
 .modal { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 20px; max-width: 420px; width: 100%; display: grid; gap: 14px; }
 .modal h3 { font-size: 24px; }
 .modal .row { justify-content: flex-end; }
+.modal input[type=password] { width: 100%; min-height: 48px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--rule); background: var(--bg, #000); font-size: 16px; }
+.modal a { color: var(--go); }
+.card .badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--go); color: var(--go); font-size: 13px; font-family: inherit; font-weight: 600; vertical-align: middle; }
+.card .badge.stale { border-color: var(--cue); color: var(--cue); }
 
 @media (max-width: 600px) {
   .brand h1 { font-size: 32px; }
@@ -182,6 +186,7 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; letter-spacing: 0.01
         <li><span class="c-cue">[Cues in brackets]</span> show in yellow and are never waited on.</li>
         <li><span class="c-go">★</span> marks a line you want to cut into a Short.</li>
         <li>Write numbers the way you'll say them.</li>
+        <li><b>Share to all devices</b> (in Edit) saves the script to GitHub so it shows up anywhere you open this link.</li>
       </ul>
     </section>
     <section>
@@ -222,6 +227,7 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; letter-spacing: 0.01
     <span class="spacer"></span>
     <button class="btn small danger" id="ed-delete" type="button">Delete</button>
     <button class="btn small" id="ed-export" type="button">Download .txt</button>
+    <button class="btn small" id="ed-share" type="button">Share to all devices</button>
     <button class="btn small" id="ed-save" type="button">Save</button>
     <button class="btn small primary" id="ed-open" type="button">Save and open</button>
   </div>
@@ -277,6 +283,8 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; letter-spacing: 0.01
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-h">
     <h3 id="modal-h"></h3>
     <p id="modal-p" style="margin:0;color:var(--dim)"></p>
+    <p id="modal-link" style="margin:0" hidden><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a token on GitHub</a></p>
+    <input type="password" id="modal-input" autocomplete="off" spellcheck="false" placeholder="Paste your GitHub token" hidden>
     <div class="row"><button class="btn" id="modal-no" type="button">Cancel</button><button class="btn primary" id="modal-yes" type="button">OK</button></div>
   </div>
 </div>
@@ -519,6 +527,7 @@ function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.h
 function ask(title, body, yes = 'OK') {
   return new Promise(res => {
     $('#modal-h').textContent = title; $('#modal-p').textContent = body; $('#modal-yes').textContent = yes;
+    $('#modal-link').hidden = true; $('#modal-input').hidden = true;
     const m = $('#modal'); m.hidden = false; $('#modal-yes').focus();
     const done = v => { m.hidden = true; $('#modal-yes').onclick = $('#modal-no').onclick = null; res(v); };
     $('#modal-yes').onclick = () => done(true); $('#modal-no').onclick = () => done(false);
@@ -553,6 +562,9 @@ function renderLibrary() {
   else if (standalone) chip('warn', 'Voice tracking may not work from the Home Screen. Open it in a Safari tab.');
   else chip('ok', 'Voice tracking available in this browser');
   chip(storageOk ? 'ok' : 'warn', storageOk ? 'Scripts are saved on this device' : "Scripts can't be saved in this browser");
+  if (sharedStatus === 'ok') chip('ok', 'Shared scripts up to date');
+  else if (sharedStatus === 'checking') chip('warn', 'Checking for shared scripts…');
+  else if (sharedStatus === 'error') chip('warn', "Couldn't check for shared scripts. Showing this device's copies.");
 
   const list = $('#script-list'); list.innerHTML = '';
   const sorted = scripts.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -563,7 +575,9 @@ function renderLibrary() {
     const p = TP.parse(s.text); const n = p.toks.length;
     const li = el('li', 'card');
     const info = el('div');
-    info.append(el('h2', null, s.title || 'Untitled'));
+    const h = el('h2', null, s.title || 'Untitled');
+    if (s.shared) h.append(el('span', 'badge' + (s.updatedAt > (s.syncedAt || 0) ? ' stale' : ''), s.updatedAt > (s.syncedAt || 0) ? 'Shared · changes not sent' : 'On all devices'));
+    info.append(h);
     const secs = p.sections.filter(x => x.tok < n).length;
     info.append(el('div', 'meta', `${n.toLocaleString()} words · about ${Math.max(1, Math.round(n / settings.wpm))} min at ${settings.wpm} wpm${secs ? ` · ${secs} sections` : ''} · edited ${new Date(s.updatedAt || Date.now()).toLocaleDateString()}`));
     const acts = el('div', 'acts');
@@ -590,6 +604,7 @@ function openEditor(id, isNew) {
   const s = findScript(id); if (!s) return;
   edId = id; edDirty = false;
   $('#ed-title').value = s.title; $('#ed-text').value = s.text;
+  $('#ed-share').textContent = s.shared ? 'Update on all devices' : 'Share to all devices';
   show('editor'); updateEdMeta();
   (isNew ? $('#ed-title') : $('#ed-text')).focus();
 }
@@ -603,17 +618,152 @@ function saveEditor() {
   persist(); edDirty = false; updateEdMeta(); return true;
 }
 $('#ed-title').oninput = $('#ed-text').oninput = () => { edDirty = true; updateEdMeta(); };
-$('#ed-save').onclick = () => { if (saveEditor()) toast('Saved.'); };
+$('#ed-save').onclick = () => { if (saveEditor()) toast(findScript(edId).shared ? 'Saved on this device. Tap Update on all devices to send the change everywhere.' : 'Saved.', 3500); };
 $('#ed-open').onclick = () => { if (saveEditor()) openPrompter(edId); };
 $('#ed-export').onclick = () => download($('#ed-title').value, $('#ed-text').value);
 $('#ed-back').onclick = async () => {
   if (edDirty && await ask('Save your changes?', 'You edited this script since it was last saved.', 'Save')) saveEditor();
-  renderLibrary(); show('library');
+  edDirty = false; renderLibrary(); show('library');
 };
 $('#ed-delete').onclick = async () => {
   const s = findScript(edId); if (!s) return;
-  if (!await ask('Delete this script?', `"${s.title}" will be removed from this device.`, 'Delete')) return;
+  if (s.shared) {
+    if (!await ask('Delete from all devices?', `"${s.title}" is shared, so it will be removed from every device that opens this link.`, 'Delete everywhere')) return;
+    if (!await unshareScript(s)) return;
+  } else if (!await ask('Delete this script?', `"${s.title}" will be removed from this device.`, 'Delete')) return;
   scripts = scripts.filter(x => x.id !== edId); LS.del('tsp.pos.' + edId); persist(); renderLibrary(); show('library');
+};
+
+/* ---------- shared scripts: saved to shared-scripts.json in the GitHub repo so every device sees them ---------- */
+const REPO = (() => {
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+  const first = location.pathname.split('/').filter(Boolean)[0];
+  return { owner: m ? m[1] : 'epatino85-design', name: (m && first && !/\.html?$/i.test(first)) ? first : 'Prompter' };
+})();
+const SHARED_FILE = 'shared-scripts.json';
+const API_URL = `https://api.github.com/repos/${REPO.owner}/${REPO.name}/contents/${SHARED_FILE}`;
+let sharedStatus = 'checking';
+const getToken = () => LS.get('tsp.ghToken', '');
+const b64ToText = b64 => new TextDecoder().decode(Uint8Array.from(atob(String(b64).replace(/\s/g, '')), c => c.charCodeAt(0)));
+const textToB64 = text => { const bytes = new TextEncoder().encode(text); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+
+function askToken() {
+  return new Promise(res => {
+    $('#modal-h').textContent = 'Connect this device to GitHub';
+    $('#modal-p').textContent = 'Sharing saves the script to your Prompter repo, so this device needs a GitHub token once. Make a fine-grained token with access to only the Prompter repo and Contents set to "Read and write", then paste it here. Viewing shared scripts on other devices never needs a token.';
+    $('#modal-yes').textContent = 'Save token';
+    const inp = $('#modal-input'); inp.value = ''; inp.hidden = false; $('#modal-link').hidden = false;
+    const m = $('#modal'); m.hidden = false; inp.focus();
+    const done = v => { m.hidden = true; inp.hidden = true; $('#modal-link').hidden = true; $('#modal-yes').onclick = $('#modal-no').onclick = inp.onkeydown = null; res(v); };
+    $('#modal-yes').onclick = () => { const t = inp.value.trim(); if (!t) { inp.focus(); return; } LS.set('tsp.ghToken', t); done(t); };
+    $('#modal-no').onclick = () => done('');
+    inp.onkeydown = e => { if (e.key === 'Enter') $('#modal-yes').click(); };
+  });
+}
+
+/* Reads the shared file. Returns { list, sha } — sha is null when the file doesn't exist yet. */
+async function readShared(token) {
+  const headers = { Accept: 'application/vnd.github+json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  try {
+    const r = await fetch(API_URL + '?t=' + Date.now(), { headers, cache: 'no-store' });
+    if (r.status === 404) return { list: [], sha: null };
+    if (r.status === 401) { const e = new Error('token'); e.code = 401; throw e; }
+    if (!r.ok) throw new Error('GitHub said ' + r.status);
+    const j = await r.json();
+    let text = j.content ? b64ToText(j.content) : '';
+    if (!text && j.download_url) text = await (await fetch(j.download_url, { cache: 'no-store' })).text();
+    const data = text ? JSON.parse(text) : {};
+    return { list: Array.isArray(data.scripts) ? data.scripts : [], sha: j.sha };
+  } catch (err) {
+    if (err.code === 401 || token) throw err;
+    /* GitHub's API can be rate-limited; the copy published with the site is a few minutes behind but still works. */
+    const r = await fetch('./' + SHARED_FILE + '?t=' + Date.now(), { cache: 'no-store' });
+    if (r.status === 404) return { list: [], sha: null };
+    if (!r.ok) throw err;
+    const data = await r.json();
+    return { list: Array.isArray(data.scripts) ? data.scripts : [], sha: undefined };
+  }
+}
+
+async function writeShared(token, change, message) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { list, sha } = await readShared(token);
+    const next = change(list.slice());
+    const body = { message, content: textToB64(JSON.stringify({ version: 1, scripts: next }, null, 2) + '\n') };
+    if (sha) body.sha = sha;
+    const r = await fetch(API_URL, { method: 'PUT', headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.ok) return true;
+    if (r.status === 409 || r.status === 422) continue; /* someone else saved at the same moment: re-read and try again */
+    const e = new Error('GitHub said ' + r.status); e.code = r.status; throw e;
+  }
+  throw new Error('GitHub kept changing while saving. Try again.');
+}
+
+async function withToken(job) {
+  let token = getToken() || await askToken();
+  if (!token) return false;
+  try { await job(token); return true; }
+  catch (err) {
+    if (err.code === 401 || err.code === 403 || err.code === 404) {
+      LS.del('tsp.ghToken');
+      toast("GitHub didn't accept that token. Check it can read and write Contents on the Prompter repo, then try again.", 6000);
+    } else toast("Couldn't reach GitHub. Check your connection and try again.", 5000);
+    return false;
+  }
+}
+
+async function shareScript(s) {
+  const entry = { id: s.id, title: s.title, text: s.text, updatedAt: s.updatedAt };
+  const ok = await withToken(token => writeShared(token, list => {
+    const i = list.findIndex(x => x.id === s.id);
+    if (i >= 0) list[i] = entry; else list.push(entry);
+    return list;
+  }, `Share script: ${s.title}`));
+  if (ok) { s.shared = true; s.syncedAt = s.updatedAt; persist(); sharedStatus = 'ok'; }
+  return ok;
+}
+
+async function unshareScript(s) {
+  return withToken(token => writeShared(token, list => list.filter(x => x.id !== s.id), `Remove script: ${s.title}`));
+}
+
+/* Brings this device's list in line with the shared file. Local edits that haven't been sent are never overwritten. */
+async function syncShared() {
+  sharedStatus = 'checking'; if (state.view === 'library') renderLibrary();
+  let list;
+  try { ({ list } = await readShared(getToken())); }
+  catch (err) { sharedStatus = 'error'; if (state.view === 'library') renderLibrary(); return; }
+  const ids = new Set();
+  for (const r of list) {
+    if (!r || !r.id) continue;
+    ids.add(r.id);
+    const local = findScript(r.id);
+    const editing = edId === r.id && edDirty;
+    if (!local) scripts.push({ id: r.id, title: r.title || 'Untitled', text: r.text || '', updatedAt: r.updatedAt || Date.now(), shared: true, syncedAt: r.updatedAt || Date.now() });
+    else if (!editing && (r.updatedAt || 0) > (local.syncedAt || 0) && local.updatedAt <= (local.syncedAt || 0)) {
+      Object.assign(local, { title: r.title || 'Untitled', text: r.text || '', updatedAt: r.updatedAt, shared: true, syncedAt: r.updatedAt });
+    } else if (!local.shared) { local.shared = true; local.syncedAt = Math.min(local.updatedAt || 0, r.updatedAt || 0); }
+  }
+  /* Removed on another device: drop it here too, unless it was edited here since. */
+  scripts = scripts.filter(s => {
+    if (!s.shared || ids.has(s.id)) return true;
+    if (edId === s.id && state.view === 'editor') { s.shared = false; return true; }
+    if (s.updatedAt > (s.syncedAt || 0)) { s.shared = false; return true; }
+    if (state.script && state.script.id === s.id) { s.shared = false; return true; }
+    return false;
+  });
+  persist(); sharedStatus = 'ok';
+  if (state.view === 'library') renderLibrary();
+}
+
+$('#ed-share').onclick = async () => {
+  if (!saveEditor()) return;
+  const s = findScript(edId); if (!s) return;
+  const b = $('#ed-share'); const label = b.textContent; b.disabled = true; b.textContent = 'Sharing…';
+  const ok = await shareScript(s);
+  b.disabled = false; b.textContent = ok ? 'Update on all devices' : label;
+  if (ok) toast(`"${s.title}" is on all your devices now. Open the link anywhere to see it.`, 4000);
 };
 $$('[data-insert]').forEach(b => b.onclick = () => {
   const ta = $('#ed-text'); const kind = b.dataset.insert;
@@ -1068,6 +1218,8 @@ document.addEventListener('visibilitychange', () => {
 /* ---------- start ---------- */
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (state.view === 'prompter') { measure(); stage.scrollTop = targetScroll(); } });
 renderLibrary();
+syncShared();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.view === 'library') syncShared(); });
 window.__tsp = { state, settings, scripts: () => scripts, openPrompter, nextTake, nextLine, jumpTo };
 })();
 </script>
